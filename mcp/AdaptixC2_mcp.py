@@ -13,6 +13,7 @@ import threading
 import struct
 import base64
 import os
+import signal
 import sys
 
 server = FastMCP("Adaptix c2")
@@ -82,7 +83,7 @@ def _ws_probe():
     try:
         probe = websocket.create_connection(
             f"wss://{endpoint}/connect?otp={otp}",
-            timeout=8,
+            timeout=4,
             sslopt={"cert_reqs": ssl.CERT_NONE},
         )
         probe.close()
@@ -92,7 +93,7 @@ def _ws_probe():
         return False
 
 
-def _connect_with_failover(max_attempts=8):
+def _connect_with_failover(max_attempts=24):
     """Log in and pick an operator slot whose WebSocket handshake is accepted."""
     global username, auth_token
     raw = os.environ.get("ADAPTIX_USERNAME", "").strip().lower()
@@ -464,6 +465,38 @@ def start_websocket_client():
     ws.run_forever(sslopt={"cert_reqs": ssl.CERT_NONE})
 
 
+def _ws_loop():
+    """websocket 常驻：断开后 2s 重登重连并重新 sync/subscribe（on_open 里的 _initial_sync 会做）。"""
+    while True:
+        try:
+            start_websocket_client()   # 阻塞到连接关闭
+        except Exception:
+            pass
+        time.sleep(2)
+        try:
+            login()
+        except Exception:
+            pass
+
+
+def _graceful_exit(signum, _frame):
+    """被 reaper/系统 SIGTERM 时先关 ws 释放 operator 槽位，再退出。"""
+    try:
+        if global_ws is not None:
+            global_ws.close()
+    except Exception:
+        pass
+    try:
+        _release_slot()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, _graceful_exit)
+signal.signal(signal.SIGINT, _graceful_exit)
+
+
 def _post_command(agent_id: str, path: str, payload: dict):
     try:
         r = requests.post(
@@ -480,6 +513,61 @@ def _post_command(agent_id: str, path: str, payload: dict):
     return None
 
 
+def _first_sync_wait():
+    try:
+        return max(5, int(os.environ.get("ADAPTIX_FIRST_SYNC_WAIT", "60")))
+    except ValueError:
+        return 60
+
+
+def wait_first_sync(ready, timeout, sleep_fn=time.sleep, clock=time.time, interval=0.2):
+    """等 websocket 预同步完成（ready.is_set()），最多 timeout 秒。返回是否就绪。"""
+    deadline = clock() + timeout
+    while True:
+        if ready.is_set():
+            return True
+        if clock() >= deadline:
+            return False
+        sleep_fn(interval)
+
+
+def _list_tasks(agent_id, limit=200):
+    """HTTP：该 agent 最近的任务列表（完成态才有 a_text）。失败返回 []。"""
+    try:
+        r = requests.get(f"https://{endpoint}/agent/task/list", headers=_api_headers(),
+                         params={"agent_id": agent_id, "limit": limit}, verify=False, timeout=20)
+        data = r.json()
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _task_ids(tasks):
+    return {str(t.get("a_task_id") or "") for t in tasks if t.get("a_task_id")}
+
+
+def poll_command_output(agent_id, cmdline, before_ids, list_fn, timeout, sleep_fn=time.sleep, clock=time.time,
+                        interval=1.0):
+    """不依赖 websocket 的命令输出获取：轮询任务列表，找 cmdline 完全相等、不在 before_ids 里、
+    a_text 非空且连续两次轮询未变化的新任务。返回 (text, task_id)；超时返回 (None, None)。"""
+    deadline = clock() + timeout
+    seen = {}
+    while True:
+        sleep_fn(interval)
+        for t in list_fn(agent_id):
+            tid = str(t.get("a_task_id") or "")
+            if not tid or tid in before_ids or str(t.get("a_cmdline") or "") != cmdline:
+                continue
+            text = t.get("a_text")
+            if not text:
+                continue
+            if seen.get(tid) == text:
+                return text, tid
+            seen[tid] = text
+        if clock() >= deadline:
+            return None, None
+
+
 def _command_timeout() -> int:
     try:
         return int(os.environ.get("ADAPTIX_CMD_TIMEOUT", "300"))
@@ -488,25 +576,39 @@ def _command_timeout() -> int:
 
 
 def send_command_raw(agent_id: str, cmdline: str, timeout: int | None = None):
-    """Send a raw command to an agent via /agent/command/raw and wait for output.
+    """Send a raw command and return its output.
 
-    timeout=None keeps the module default (_command_timeout(), env ADAPTIX_CMD_TIMEOUT);
-    pass seconds to bound a single probe (used by agent_status)."""
+    Completion is detected two ways at once: the websocket capture (fast path) and HTTP
+    polling of /agent/task/list (source of truth). Whichever sees the finished task first
+    wins, so a session whose websocket is not connected yet (or dropped) still returns
+    output within seconds instead of timing out."""
     lock = _agent_lock(agent_id)
     if not lock.acquire(timeout=5):
         return "Error: another command is still running on this agent; retry shortly."
     try:
-        _begin_capture(agent_id)
+        before = _task_ids(_list_tasks(agent_id))
+        limit = int(timeout) if timeout else _command_timeout()
+        have_ws = global_ws is not None
+        if have_ws:
+            _begin_capture(agent_id)
         err = _post_command(agent_id, "/agent/command/raw", {"id": agent_id, "cmdline": cmdline})
         if err:
-            _wait_capture(agent_id, 0)
+            if have_ws:
+                _wait_capture(agent_id, 0)
             return err
-        out = _wait_capture(agent_id, int(timeout) if timeout else _command_timeout())
+        out = None
+        if have_ws:
+            # ws 快路径：最多等一个短周期，没到就转 HTTP 轮询
+            out = _wait_capture(agent_id, min(5, limit))
+            if "[timeout waiting for command output]" in out:
+                out = None
+        if out is None:
+            text, _tid = poll_command_output(agent_id, cmdline, before, _list_tasks, limit)
+            out = text if text is not None else "[timeout waiting for command output]"
         _mark_agent_alive(agent_id, out)
         return out
     finally:
         lock.release()
-
 
 def send_command_execute(agent_id: str, cmdline: str, args: dict):
     """Send a structured command via /agent/command/execute and wait for output."""
@@ -719,7 +821,7 @@ def get_live_beacons(include_stale: bool = False, probe: bool = False, limit: in
     to check ONE agent use agent_status(agent_id, probe=True) instead of scanning this list.
     """
     if not live_agents and not _sync_ready.is_set():
-        _sync_ready.wait(5)
+        wait_first_sync(_sync_ready, _first_sync_wait())
     if not live_agents:
         return "No live agents."
     now = time.time()
@@ -752,7 +854,7 @@ def agent_status(agent_id: str, probe: bool = True, timeout: int = 90):
     agent <id>: known=.. mark=.. conn=.. last_cmd=.. | computer | ip | process | listener | probe=up|down.
     """
     if not live_agents and not _sync_ready.is_set():
-        _sync_ready.wait(5)
+        wait_first_sync(_sync_ready, _first_sync_wait())
     aid = str(agent_id or "").strip()
     info = live_agents.get(aid)
     if info is None:
@@ -2968,6 +3070,6 @@ if __name__ == "__main__":
         print("FATAL: could not establish an operator session (all slots rejected by the teamserver)",
               file=sys.stderr)
         raise SystemExit(1)
-    ws_thread = threading.Thread(target=start_websocket_client)
+    ws_thread = threading.Thread(target=_ws_loop)
     ws_thread.start()
     server.run(transport="stdio")

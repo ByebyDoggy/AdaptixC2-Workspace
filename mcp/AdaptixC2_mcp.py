@@ -487,8 +487,11 @@ def _command_timeout() -> int:
         return 300
 
 
-def send_command_raw(agent_id: str, cmdline: str):
-    """Send a raw command to an agent via /agent/command/raw and wait for output."""
+def send_command_raw(agent_id: str, cmdline: str, timeout: int | None = None):
+    """Send a raw command to an agent via /agent/command/raw and wait for output.
+
+    timeout=None keeps the module default (_command_timeout(), env ADAPTIX_CMD_TIMEOUT);
+    pass seconds to bound a single probe (used by agent_status)."""
     lock = _agent_lock(agent_id)
     if not lock.acquire(timeout=5):
         return "Error: another command is still running on this agent; retry shortly."
@@ -498,7 +501,7 @@ def send_command_raw(agent_id: str, cmdline: str):
         if err:
             _wait_capture(agent_id, 0)
             return err
-        out = _wait_capture(agent_id, _command_timeout())
+        out = _wait_capture(agent_id, int(timeout) if timeout else _command_timeout())
         _mark_agent_alive(agent_id, out)
         return out
     finally:
@@ -573,49 +576,75 @@ def _agent_stale(info, now=None):
     return (now if now is not None else time.time()) - float(last) > stale_after
 
 
-@server.tool()
-def get_live_beacons(include_stale: bool = False, probe: bool = False):
-    """Return live agent sessions (beacons and gophers) with their details.
+def _beacon_match(info, match):
+    if not match:
+        return True
+    m = str(match).lower()
+    hay = " ".join(str(info.get(k) or "") for k in
+                   ("id", "name", "computer", "username", "internal_ip", "external_ip", "listener", "process"))
+    return m in hay.lower()
 
-    Async beacon agents older than max(300s, sleep*2+40s) since their last tick
-    are hidden by default. Gopher agents are connection-tracked: they stay
-    visible while their main session is attached (conn=up) even though the
-    teamserver does not tick them; last_tick for a gopher is only its last
-    command or disconnect. Pass include_stale=True to also list down/stale
-    agents with a [STALE] marker.
 
-    probe=True actively runs 'shell echo __probe__' on up to 8 gophers whose
-    Mark says down; a reply flips them to conn=up and refreshes last_cmd."""
-    # A freshly spawned MCP server may answer this call before the websocket
-    # presync lands; wait once for TYPE_SYNC_FINISH instead of returning empty.
-    if not live_agents and not _sync_ready.is_set():
-        _sync_ready.wait(5)
-    if not live_agents:
-        return "No live agents."
+def _beacon_rank(info, now):
+    """0 = 有证据在线（attached / 刚回过命令 / 异步 beacon 未过期），1 = attached 但无命令证据，2 = stale。"""
+    if _agent_stale(info, now):
+        return 2
+    if info.get("async") is False:
+        last_cmd = float(info.get("last_cmd") or 0)
+        if info.get("connected") or (last_cmd and (now - last_cmd) < 300):
+            return 0 if (last_cmd and (now - last_cmd) < 300) else 1
+    return 0
+
+
+def format_beacons(agents, now=None, include_stale=False, limit=40, online_only=None,
+                   match="", listener="", os_name=""):
+    """把 live_agents 渲染成「表头 + 有限行 + 截断提示」。纯函数，不读全局状态，便于单测。
+
+    - 默认隐藏 stale（与旧行为一致）；include_stale=True 时 stale 排在在线之后，仍受 limit 约束。
+    - online_only=True 强制只留在线（即使 include_stale=True）。
+    - match= 对 id/name/computer/username/内外网 IP/listener/process 做不区分大小写子串匹配。
+    - listener= / os_name= 精确过滤（os_name 取 windows/linux/macos，不区分大小写）。
+    - 表头 attached = 未过期的 agent 数（gopher attached + 异步 beacon 未过期）。
+    """
+    now = time.time() if now is None else float(now)
+    try:
+        limit = max(1, min(int(limit), 500))
+    except (TypeError, ValueError):
+        limit = 40
     os_map = {0: "unknown", 1: "Windows", 2: "Linux", 3: "macOS"}
-    lines = []
-    hidden = 0
-    now = time.time()
-    probed = 0
-    for aid, info in live_agents.items():
-        if probe and probed < 8 and info.get("async") is False and not info.get("connected"):
-            probed += 1
-            try:
-                out = send_command_raw(aid, "shell echo __probe__")
-            except Exception:
-                out = ""
-            if "__probe__" in (out or ""):
-                info["connected"] = True
-                info["last_cmd"] = time.time()
-        stale = _agent_stale(info, now)
-        if stale and not include_stale:
-            hidden += 1
+    want_os = str(os_name or "").strip().lower()
+    rows = []
+    total = attached = stale_n = 0
+    for aid, info in agents.items():
+        total += 1
+        is_stale = _agent_stale(info, now)
+        if is_stale:
+            stale_n += 1
+        else:
+            attached += 1
+        if is_stale and (not include_stale or online_only):
             continue
-        tag = " [STALE]" if stale else ""
+        if listener and str(info.get("listener") or "") != str(listener):
+            continue
+        if want_os and os_map.get(info.get("os", 0), "unknown").lower() != want_os:
+            continue
+        if not _beacon_match(info, match):
+            continue
+        rows.append((is_stale, _beacon_rank(info, now),
+                     -float(info.get("last_cmd") or info.get("last_tick") or 0), str(aid), info))
+    rows.sort(key=lambda r: (r[1], r[2], r[3]))
+    shown = rows[:limit]
+    online_shown = sum(1 for r in shown if not r[0])
+    header = ("# agents: total=%d attached=%d stale=%d | showing %d (online=%d, stale=%d) | limit=%d hidden_by_limit=%d"
+              % (total, attached, stale_n, len(shown), online_shown, len(shown) - online_shown,
+                 limit, len(rows) - len(shown)))
+    lines = [header]
+    for is_stale, _rank, _ts, aid, info in shown:
+        tag = " [STALE]" if is_stale else ""
         if len(info) <= 1:
             lines.append("  %s (tick only, no details)%s" % (aid, tag))
             continue
-        os_name = os_map.get(info.get("os", 0), "unknown")
+        os_txt = os_map.get(info.get("os", 0), "unknown")
         elevated = "*" if info.get("elevated") else ""
         last_tick = info.get("last_tick")
         conn = ""
@@ -632,16 +661,112 @@ def get_live_beacons(include_stale: bool = False, probe: bool = False):
             stamp = "last_tick=%s" % ("?" if not last_tick else "%ds ago" % int(max(0, now - float(last_tick))))
         lines.append(
             f"  {aid} | {info.get('name','')} | {info.get('computer','')}"
-            f"\\{info.get('username','')}{elevated} | {os_name} {info.get('arch','')}"
+            f"\\{info.get('username','')}{elevated} | {os_txt} {info.get('arch','')}"
             f" | {info.get('process','')} ({info.get('pid','')})"
             f" | {info.get('internal_ip','')} | listener={info.get('listener','')}"
             f" | {stamp}{conn}{tag}"
         )
-    if not lines:
-        return "No live agents. (%d stale agent(s) hidden; use include_stale=True)" % hidden
-    if hidden:
-        lines.append("(%d stale agent(s) hidden; use include_stale=True to show them)" % hidden)
+    if len(rows) > len(shown):
+        lines.append("(+%d more; narrow with match=/listener=/os= or raise limit)" % (len(rows) - len(shown)))
     return "\n".join(lines)
+
+
+def format_agent_status(info, agent_id, probe_result=None, probe_elapsed=0.0, now=None):
+    """agent_status 的文案：known/mark/conn/最近命令 + 可选的真实探测结论。"""
+    now = time.time() if now is None else float(now)
+    if info is None:
+        return "agent %s: unknown agent_id (not in live_agents; it may be unregistered or removed)" % agent_id
+    mark = info.get("mark") or ""
+    if info.get("async") is False:
+        last_cmd = float(info.get("last_cmd") or 0)
+        if info.get("connected"):
+            conn = "up"
+        elif last_cmd and (now - last_cmd) < 300:
+            conn = "up(cmd %ds)" % int(now - last_cmd)
+        else:
+            conn = "down"
+        stamp = ("last_cmd=%ds ago" % int(now - last_cmd)) if last_cmd else "last_cmd=none"
+    else:
+        conn = "async"
+        lt = info.get("last_tick")
+        stamp = "last_tick=%s" % ("?" if not lt else "%ds ago" % int(max(0, now - float(lt))))
+    head = "agent %s: known=True mark=%r conn=%s %s" % (agent_id, mark, conn, stamp)
+    detail = " | %s | %s | %s | listener=%s" % (
+        info.get("computer", ""), info.get("external_ip", ""), info.get("process", ""), info.get("listener", ""))
+    if probe_result is None:
+        return head + detail
+    if probe_result == "up":
+        return head + detail + " | probe=up (%.1fs)" % float(probe_elapsed)
+    return head + detail + " | probe=down (timeout/no reply after %.1fs)" % float(probe_elapsed)
+
+
+@server.tool()
+def get_live_beacons(include_stale: bool = False, probe: bool = False, limit: int = 40,
+                     online_only: bool = False, match: str = "", listener: str = "", os_name: str = ""):
+    """Return live agent sessions (beacons and gophers), online first and bounded.
+
+    The teamserver holds every agent ever registered (thousands); most are down.
+    Output = one '# agents:' header (total / attached / stale / showing / hidden_by_limit)
+    + up to `limit` lines (default 40, max 500). Stale agents are hidden unless
+    include_stale=True; they are listed after online ones and still count against limit.
+
+    Filters (all optional): online_only=True (drop stale even with include_stale),
+    match=<substring of id/name/computer/username/internal_ip/external_ip/listener/process>,
+    listener=<exact>, os_name=<windows|linux|macos>. Gophers are connection-tracked:
+    conn=up while attached, conn=up(cmd Ns) if a command replied within 300s, else conn=down.
+
+    probe=True runs 'shell echo __probe__' on up to 8 gophers whose Mark says down;
+    to check ONE agent use agent_status(agent_id, probe=True) instead of scanning this list.
+    """
+    if not live_agents and not _sync_ready.is_set():
+        _sync_ready.wait(5)
+    if not live_agents:
+        return "No live agents."
+    now = time.time()
+    if probe:
+        probed = 0
+        for aid, info in live_agents.items():
+            if probed >= 8:
+                break
+            if info.get("async") is False and not info.get("connected"):
+                probed += 1
+                try:
+                    out = send_command_raw(aid, "shell echo __probe__")
+                except Exception:
+                    out = ""
+                if "__probe__" in (out or ""):
+                    info["connected"] = True
+                    info["last_cmd"] = time.time()
+    return format_beacons(live_agents, now=now, include_stale=include_stale, limit=limit,
+                          online_only=online_only, match=match, listener=listener, os_name=os_name)
+
+
+@server.tool()
+def agent_status(agent_id: str, probe: bool = True, timeout: int = 90):
+    """Check ONE agent by id and (by default) prove it with a real command.
+
+    Use this instead of scanning get_live_beacons: a fresh MCP session only knows the
+    teamserver Mark, which can say Disconnect for a gopher that still answers commands.
+    probe=True sends 'shell echo __probe__' (waits up to `timeout` seconds); a reply
+    flips the agent to conn=up in this session. Returns one line:
+    agent <id>: known=.. mark=.. conn=.. last_cmd=.. | computer | ip | process | listener | probe=up|down.
+    """
+    if not live_agents and not _sync_ready.is_set():
+        _sync_ready.wait(5)
+    aid = str(agent_id or "").strip()
+    info = live_agents.get(aid)
+    if info is None:
+        return format_agent_status(None, aid)
+    probe_result, elapsed = None, 0.0
+    if probe:
+        t0 = time.time()
+        try:
+            out = send_command_raw(aid, "shell echo __probe__", timeout=max(5, min(int(timeout), 180)))
+        except Exception:
+            out = ""
+        elapsed = time.time() - t0
+        probe_result = "up" if "__probe__" in (out or "") else "down"
+    return format_agent_status(info, aid, probe_result, elapsed)
 
 
 @server.tool()

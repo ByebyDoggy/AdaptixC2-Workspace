@@ -13,7 +13,7 @@ TOR_PROXY=${TOR_PROXY:-127.0.0.1:7899}
 mkdir -p "$ROOT/data"
 if [ ! -f "$ROOT/data/ts_password" ]; then openssl rand -hex 16 > "$ROOT/data/ts_password"; chmod 600 "$ROOT/data/ts_password"; fi
 cd "$ROOT"
-if [ "${SKIP_GIT:-0}" = "1" ]; then echo "skip git pull (bundle install)"; elif [ -d AdaptixC2-Workspace/.git ]; then
+if [ "${SKIP_GIT:-0}" = "1" ]; then echo "skip git pull (bundle install)"; cd AdaptixC2-Workspace; elif [ -d AdaptixC2-Workspace/.git ]; then
   cd AdaptixC2-Workspace && git fetch -q origin && git checkout -q feature/stealth-gopher-first && git reset -q --hard origin/feature/stealth-gopher-first
 else
   git clone -q -b feature/stealth-gopher-first https://github.com/ByebeDoggy/AdaptixC2-Workspace.git && cd AdaptixC2-Workspace

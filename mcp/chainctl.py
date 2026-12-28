@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -200,10 +201,25 @@ def send_raw_transaction(raw: str, rpc_urls: list[str]) -> str:
     return jsonrpc("eth_sendRawTransaction", [raw], rpc_urls)
 
 
+PRIORITY_FEE_WEI = 1_500_000_000  # 1.5 gwei; Sepolia drops lower-fee txs into a stuck queue
+
+
+def wait_for_receipt(tx_hash: str, rpc_urls: list[str], timeout: float = 90.0) -> dict | None:
+    """Poll eth_getTransactionReceipt until the tx is mined or the timeout passes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rc = jsonrpc("eth_getTransactionReceipt", [tx_hash], rpc_urls)
+        if rc:
+            return rc
+        time.sleep(3)
+    return None
+
+
 def publish(contract: str, endpoints: list[str], key: str | None, chain_id: int | None = None,
-            rpc_urls: list[str] | None = None) -> dict:
-    """Write the endpoint list. With a private key the tx is signed and broadcast;
-    otherwise the calldata is returned for an external signer."""
+            rpc_urls: list[str] | None = None, nonce: int | None = None, wait: bool = False) -> dict:
+    """Write the endpoint list. With a private key the tx is signed (EIP-1559) and broadcast;
+    otherwise the calldata is returned for an external signer. nonce overrides the account
+    nonce (to replace a stuck transaction); wait=True blocks until the tx is mined."""
     rpc_urls = rpc_urls or rpc_urls_from_env()
     chain_id = chain_id or DEFAULT_CHAIN_ID
     data = encode_set_endpoints(endpoints)
@@ -215,21 +231,29 @@ def publish(contract: str, endpoints: list[str], key: str | None, chain_id: int 
     except ImportError as e:  # pragma: no cover
         raise ChainError("eth-account is required for signing (pip install eth-account)") from e
     acct = Account.from_key(key)
-    nonce = int(jsonrpc("eth_getTransactionCount", [acct.address, "pending"], rpc_urls), 16)
+    if nonce is None:
+        nonce = int(jsonrpc("eth_getTransactionCount", [acct.address, "pending"], rpc_urls), 16)
     gas = int(jsonrpc("eth_estimateGas", [{"from": acct.address, "to": contract, "data": data}], rpc_urls), 16)
+    base = int(jsonrpc("eth_gasPrice", [], rpc_urls), 16)
     tx = {
         "chainId": chain_id,
         "nonce": nonce,
         "to": contract,
         "value": 0,
         "gas": gas + 20000,
-        "gasPrice": int(jsonrpc("eth_gasPrice", [], rpc_urls), 16),
+        "maxFeePerGas": base * 2 + PRIORITY_FEE_WEI,       # EIP-1559: survives base-fee swings
+        "maxPriorityFeePerGas": PRIORITY_FEE_WEI,
         "data": data,
     }
     signed = acct.sign_transaction(tx)
     raw = "0x" + signed.raw_transaction.hex()
     tx_hash = send_raw_transaction(raw, rpc_urls)
-    return {"tx_hash": tx_hash, "to": contract, "calldata": data, "chain_id": chain_id, "from": acct.address}
+    out = {"tx_hash": tx_hash, "to": contract, "calldata": data, "chain_id": chain_id, "from": acct.address, "nonce": nonce}
+    if wait:
+        rc = wait_for_receipt(tx_hash, rpc_urls)
+        out["mined"] = bool(rc)
+        out["status"] = (int(rc["status"], 16) if rc and rc.get("status") not in (None, "") else None)
+    return out
 
 
 # ----------------------------------------------------------------- CLI
@@ -243,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--contract", required=True)
     c.add_argument("--endpoints", required=True, help="comma separated; empty string clears")
     c.add_argument("--key-env", default="ETH_OWNER_KEY")
+    c.add_argument("--nonce", type=int, default=None, help="replace a stuck tx with this nonce")
+    c.add_argument("--wait", action="store_true", help="wait for the receipt (up to 90s)")
     for sp in (i, c):
         sp.add_argument("--chain-id", type=int, default=DEFAULT_CHAIN_ID)
         sp.add_argument("--rpc", default=None, help="comma separated rpc urls")
@@ -253,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             out = read_registry(a.contract, a.chain_id, urls)
         else:
             eps = [e.strip() for e in a.endpoints.split(",") if e.strip()]
-            out = publish(a.contract, eps, os.environ.get(a.key_env) or None, a.chain_id, urls)
+            out = publish(a.contract, eps, os.environ.get(a.key_env) or None, a.chain_id, urls, nonce=a.nonce, wait=a.wait)
     except (ChainError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         return 1

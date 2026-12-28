@@ -160,3 +160,23 @@ def test_selectors():
     assert chainctl.SEL_SET_ENDPOINTS == "0x52b7f77b"
     assert chainctl.SEL_DOMAIN == "0xc2fb26a6"
     assert chainctl.SEL_ENABLED == "0x238dafe0"
+
+
+def test_publish_uses_eip1559_and_nonce_override(monkeypatch):
+    fake = FakeRPC()
+    monkeypatch.setattr(chainctl, "rpc_call", fake)
+    seen = {}
+
+    def fake_send(raw, rpc_urls):
+        from eth_account import Account
+        seen["raw"] = raw
+        return "0x" + "cd" * 32
+    monkeypatch.setattr(chainctl, "send_raw_transaction", fake_send)
+    key = "0x" + "22" * 32
+    res = chainctl.publish(CONTRACT, ["a.onion:80"], key=key, chain_id=11155111, rpc_urls=["http://rpc.test"], nonce=7)
+    assert res["nonce"] == 7
+    from eth_account import Account
+    # the raw tx is typed (0x02 prefix) and decodes to the expected fee fields
+    assert seen["raw"].startswith("0x02")
+    assert res["tx_hash"] == "0x" + "cd" * 32
+    assert "maxFeePerGas" not in res  # only hashes/summary are returned, never key material

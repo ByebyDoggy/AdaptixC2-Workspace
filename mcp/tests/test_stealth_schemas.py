@@ -62,10 +62,13 @@ def test_chain_tools_use_chainctl():
     text = SRC.read_text(encoding="utf-8")
     assert "chainctl" in text
     assert re.search(r"def chain_info\(", text) and re.search(r"def chain_publish\(", text)
-    # chain_publish must never log or return the private key itself
+    # the owner key comes ONLY from the server environment variable ETH_OWNER_KEY
     pub = text[text.index("def chain_publish("):]
     pub = pub[: pub.index("\n\n\n")] if "\n\n\n" in pub else pub
-    assert "private_key" not in pub and "key_env" in pub
+    assert 'os.environ.get("ETH_OWNER_KEY")' in pub
+    assert "key_env" not in pub and "private_key" not in pub
+    env_example = (ROOT / "mcp.env.example").read_text(encoding="utf-8")
+    assert "ETH_OWNER_KEY=" in env_example
 
 
 def test_kharon_listener_and_agent_schemas():

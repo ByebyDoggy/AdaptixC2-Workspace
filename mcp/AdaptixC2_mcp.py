@@ -2794,16 +2794,16 @@ def chain_info(contract: str, chain_id: int = 11155111, rpc_urls: str = "") -> s
 
 
 @server.tool()
-def chain_publish(contract: str, endpoints: str, chain_id: int = 11155111, key_env: str = "ETH_OWNER_KEY", rpc_urls: str = "") -> str:
-    """Set the registry's endpoint list (comma separated, max 16, "" clears it so agents fall back to their embedded addresses). If the environment variable named by key_env holds the owner private key the transaction is signed and broadcast; otherwise the calldata is returned for an external wallet to sign. domain is re-synced to the host of endpoints[0] for v1 agents."""
+def chain_publish(contract: str, endpoints: str, chain_id: int = 11155111, rpc_urls: str = "") -> str:
+    """Set the registry's endpoint list (comma separated, max 16, "" clears it so agents fall back to their embedded addresses). The deployer/owner key is read from the server environment variable ETH_OWNER_KEY (set in mcp.env, chmod 600); when it is absent the calldata is returned for an external wallet to sign. domain is re-synced to the host of endpoints[0] for v1 agents."""
     eps = [e.strip() for e in (endpoints or "").split(",") if e.strip()]
     try:
-        res = _chainctl().publish(contract, eps, key=os.environ.get(key_env) or None, chain_id=chain_id or None, rpc_urls=_rpc_list(rpc_urls))
+        res = _chainctl().publish(contract, eps, key=os.environ.get("ETH_OWNER_KEY") or None, chain_id=chain_id or None, rpc_urls=_rpc_list(rpc_urls))
     except Exception as e:
         return f"Error: {e}"
     if res.get("tx_hash"):
         return f"Published endpoints {eps} to {contract} (chain {res['chain_id']}): tx {res['tx_hash']}"
-    return ("No owner key in env %s; sign and send this from the owner wallet:\n" % key_env
+    return ("No ETH_OWNER_KEY in the server environment (set it in mcp.env); sign and send this from the owner wallet:\n"
             + json.dumps({"to": res["to"], "data": res["calldata"], "chain_id": res["chain_id"]}, indent=2))
 
 

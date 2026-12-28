@@ -6,11 +6,11 @@ Reads the on-chain callback list with plain JSON-RPC `eth_call`s and builds/sign
 `chain_publish`; also runnable as a CLI:
 
     python mcp/chainctl.py info    --contract 0x.. [--chain-id 11155111] [--rpc URL,...]
-    python mcp/chainctl.py publish --contract 0x.. --endpoints a.onion:4444,b.onion:4444 \
-                                   [--key-env ETH_OWNER_KEY] [--chain-id 11155111]
+    ETH_OWNER_KEY=0x... python mcp/chainctl.py publish --contract 0x.. --endpoints a.onion:4444,b.onion:4444 \
+                                   [--chain-id 11155111] [--wait]
 
-Without an owner key `publish` only returns the calldata so the transaction can be
-signed by an external wallet (hardware wallet, safe, etc.).
+The owner key is read only from the environment variable ETH_OWNER_KEY; without it
+`publish` returns the calldata so the transaction can be signed by an external wallet.
 """
 from __future__ import annotations
 
@@ -266,7 +266,6 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("publish")
     c.add_argument("--contract", required=True)
     c.add_argument("--endpoints", required=True, help="comma separated; empty string clears")
-    c.add_argument("--key-env", default="ETH_OWNER_KEY")
     c.add_argument("--nonce", type=int, default=None, help="replace a stuck tx with this nonce")
     c.add_argument("--wait", action="store_true", help="wait for the receipt (up to 90s)")
     for sp in (i, c):
@@ -279,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
             out = read_registry(a.contract, a.chain_id, urls)
         else:
             eps = [e.strip() for e in a.endpoints.split(",") if e.strip()]
-            out = publish(a.contract, eps, os.environ.get(a.key_env) or None, a.chain_id, urls, nonce=a.nonce, wait=a.wait)
+            out = publish(a.contract, eps, os.environ.get("ETH_OWNER_KEY") or None, a.chain_id, urls, nonce=a.nonce, wait=a.wait)
     except (ChainError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         return 1

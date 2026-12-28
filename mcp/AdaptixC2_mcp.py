@@ -725,7 +725,7 @@ LISTENER_SCHEMAS = {
         "fields": {
             "host_bind": {"type": "str", "required": True, "desc": "bind address", "example": "0.0.0.0"},
             "port_bind": {"type": "int", "required": True, "min": 1, "max": 65535, "desc": "bind port", "example": 8080},
-            "uploaded_file": {"type": "str", "required": True, "desc": "malleable HTTP profile JSON (Kharon/cobalt_parser format)", "example": ""},
+            "uploaded_file": {"type": "str", "required": True, "desc": "base64 of the malleable HTTP profile JSON (Kharon/cobalt_parser format, e.g. profiles/example1.json)", "example": ""},
             "encrypt_key": {"type": "key32", "required": True, "desc": "32 lowercase hex characters", "example": "00112233445566778899aabbccddeeff"},
             "ssl": {"type": "bool", "desc": "enable HTTPS (managed self-signed cert unless ssl_cert/ssl_key given)", "example": False},
             "ssl_cert": {"type": "str", "desc": "server certificate (base64/PEM)", "example": ""},

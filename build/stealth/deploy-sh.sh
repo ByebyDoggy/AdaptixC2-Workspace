@@ -20,7 +20,7 @@ else
 fi
 [ "${SKIP_GIT:-0}" = "1" ] || { git submodule sync -q AdaptixC2 && git submodule update -q --init AdaptixC2; }
 echo "workspace $(git log -1 --format=%h) / AdaptixC2 $(git -C AdaptixC2 log -1 --format=%h)"
-docker image inspect adaptix-builder:1.25.4 >/dev/null 2>&1 || docker build -q --build-arg APT_MIRROR=mirrors.tencent.com -t adaptix-builder:1.25.4 -f build/stealth/Dockerfile build/stealth
+docker image inspect adaptix-builder:1.25.4 >/dev/null 2>&1 || docker build -q --network host --build-arg APT_MIRROR=mirrors.tencent.com --build-arg HTTP_PROXY="$http_proxy" --build-arg HTTPS_PROXY="$https_proxy" --build-arg NO_PROXY="localhost,127.0.0.1,mirrors.tencent.com,.tencent.com,.aliyun.com" -t adaptix-builder:1.25.4 -f build/stealth/Dockerfile build/stealth
 sed -i 's/\r$//' build/stealth/run-stack.sh
 docker rm -f adaptix-stealth >/dev/null 2>&1 || true
 docker run -d --name adaptix-stealth --network host --restart unless-stopped \

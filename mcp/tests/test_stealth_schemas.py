@@ -36,7 +36,7 @@ def test_gopher_listener_has_tor_fields():
     gopher = _sub(schemas, "GopherTCP")
     fields = _sub(gopher, "fields")
     keys = _keys(fields)
-    assert {"tor_mode", "tor_binary", "onion_host"} <= keys, keys
+    assert {"tor_mode", "tor_binary", "onion_host", "tor_proxy"} <= keys, keys
     # tor_mode is a choice field with exactly the two supported modes
     tor_mode = _sub(fields, "tor_mode")
     choices = ast.literal_eval(_sub(tor_mode, "choices"))
@@ -77,7 +77,7 @@ def test_kharon_listener_and_agent_schemas():
     assert [e.value for e in _sub(compat, "kharon").elts] == ["KharonHTTP"]
     kh = _sub(_dict_literal("LISTENER_SCHEMAS"), "KharonHTTP")
     keys = _keys(_sub(kh, "fields"))
-    assert {"tor_mode", "onion_host", "uploaded_file", "encrypt_key"} <= keys, keys
+    assert {"tor_mode", "onion_host", "tor_proxy", "uploaded_file", "encrypt_key"} <= keys, keys
     assert _sub(kh, "callback_field") is None or getattr(_sub(kh, "callback_field"), "value", None) is None
     agent = _sub(_sub(_dict_literal("AGENT_SCHEMAS"), "kharon"), "fields")
     assert {"sleep", "jitter", "spawnto", "guardrails_ip"} <= _keys(agent)

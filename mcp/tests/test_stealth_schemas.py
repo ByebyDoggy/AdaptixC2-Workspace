@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Stealth-transport schema assertions for the single-file MCP server (tor_mode listeners,
+tor_* gopher fields, chain_info/chain_publish tools). AST-based: the server module is
+never imported (it needs the mcp package and a live teamserver).
+Run:  .venv/Scripts/python.exe -m pytest mcp/tests/test_stealth_schemas.py -q
+"""
+import ast
+import pathlib
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = ROOT / "AdaptixC2_mcp.py"
+TREE = ast.parse(SRC.read_text(encoding="utf-8"))
+
+
+def _dict_literal(name):
+    for node in TREE.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return node.value
+    raise AssertionError(f"{name} not found")
+
+
+def _keys(node):
+    return {k.value for k in node.keys}
+
+
+def _sub(value, key):
+    for k, v in zip(value.keys, value.values):
+        if k.value == key:
+            return v
+    raise AssertionError(f"{key} not found")
+
+
+def test_gopher_listener_has_tor_fields():
+    schemas = _dict_literal("LISTENER_SCHEMAS")
+    gopher = _sub(schemas, "GopherTCP")
+    fields = _sub(gopher, "fields")
+    keys = _keys(fields)
+    assert {"tor_mode", "tor_binary", "onion_host"} <= keys, keys
+    # tor_mode is a choice field with exactly the two supported modes
+    tor_mode = _sub(fields, "tor_mode")
+    choices = ast.literal_eval(_sub(tor_mode, "choices"))
+    assert choices == ["managed", "external"], choices
+    # tor_mode is not editable in place (the extender rejects it)
+    editable = ast.literal_eval(_sub(gopher, "editable"))
+    assert "tor_mode" not in editable
+
+
+def test_gopher_agent_has_tor_fields():
+    schemas = _dict_literal("AGENT_SCHEMAS")
+    gopher = _sub(schemas, "gopher")
+    keys = _keys(_sub(gopher, "fields"))
+    assert {"tor_enabled", "tor_socks_host", "tor_socks_port"} <= keys, keys
+
+
+def test_chain_tools_exist():
+    names = {n.name for n in TREE.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert {"chain_info", "chain_publish"} <= names, sorted(names)
+
+
+def test_chain_tools_use_chainctl():
+    text = SRC.read_text(encoding="utf-8")
+    assert "chainctl" in text
+    assert re.search(r"def chain_info\(", text) and re.search(r"def chain_publish\(", text)
+    # chain_publish must never log or return the private key itself
+    pub = text[text.index("def chain_publish("):]
+    pub = pub[: pub.index("\n\n\n")] if "\n\n\n" in pub else pub
+    assert "private_key" not in pub and "key_env" in pub

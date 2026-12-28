@@ -582,16 +582,19 @@ LISTENER_TYPE_ALIASES = {
     "beacontcp": "BeaconTCP", "beacon_tcp": "BeaconTCP",
     "beacondns": "BeaconDNS", "beacon_dns": "BeaconDNS", "dns": "BeaconDNS",
     "gophertcp": "GopherTCP", "gopher_tcp": "GopherTCP", "gopher": "GopherTCP",
+    "kharon": "KharonHTTP", "kharonhttp": "KharonHTTP", "kharon_http": "KharonHTTP",
 }
 
 AGENT_TYPE_ALIASES = {
     "beacon": "beacon", "beacon_agent": "beacon", "beaconagent": "beacon",
     "gopher": "gopher", "gopher_agent": "gopher", "gopheragent": "gopher",
+    "kharon": "kharon", "kharon_agent": "kharon", "kharonagent": "kharon",
 }
 
 AGENT_LISTENER_TYPES = {
     "beacon": {"BeaconHTTP", "BeaconSMB", "BeaconTCP", "BeaconDNS"},
     "gopher": {"GopherTCP"},
+    "kharon": {"KharonHTTP"},
 }
 
 LISTENER_SCHEMAS = {
@@ -716,6 +719,32 @@ LISTENER_SCHEMAS = {
             "timeout": 10,
         },
     },
+    "KharonHTTP": {
+        "protocol": "http",
+        "callback_field": None,
+        "fields": {
+            "host_bind": {"type": "str", "required": True, "desc": "bind address", "example": "0.0.0.0"},
+            "port_bind": {"type": "int", "required": True, "min": 1, "max": 65535, "desc": "bind port", "example": 8080},
+            "uploaded_file": {"type": "str", "required": True, "desc": "malleable HTTP profile JSON (Kharon/cobalt_parser format)", "example": ""},
+            "encrypt_key": {"type": "key32", "required": True, "desc": "32 lowercase hex characters", "example": "00112233445566778899aabbccddeeff"},
+            "ssl": {"type": "bool", "desc": "enable HTTPS (managed self-signed cert unless ssl_cert/ssl_key given)", "example": False},
+            "ssl_cert": {"type": "str", "desc": "server certificate (base64/PEM)", "example": ""},
+            "ssl_key": {"type": "str", "desc": "server key (base64/PEM)", "example": ""},
+            "block_user_agents": {"type": "textlist", "desc": "newline-separated User-Agents to answer with the error page", "example": ""},
+            "domain_rotation_strategy": {"type": "str", "choices": ["random", "round_robin"], "desc": "how agents rotate between callback domains", "example": "random"},
+            "proxy_url": {"type": "str", "desc": "upstream proxy for the listener", "example": ""},
+            "proxy_user": {"type": "str", "desc": "proxy username", "example": ""},
+            "proxy_pass": {"type": "str", "desc": "proxy password", "example": ""},
+            "trust_x_forwarded_host": {"type": "bool", "desc": "trust X-Forwarded-Host", "example": False},
+            "additional_trusted_hosts": {"type": "textlist", "desc": "newline-separated extra trusted hosts", "example": ""},
+            "tor_mode": {"type": "str", "choices": ["managed", "external"], "desc": "expose this listener as a Tor v3 hidden service (bind forced to 127.0.0.1, callback becomes <onion>:<port_bind>)", "example": ""},
+            "tor_binary": {"type": "str", "desc": "tor binary path for tor_mode=managed", "example": "/usr/bin/tor"},
+            "onion_host": {"type": "str", "desc": "existing 56-character v3 .onion (required for tor_mode=external)", "example": ""},
+        },
+        "ignored": {"protocol": "internal field set by the extender", "tor": "internal flag set by the extender"},
+        "editable": [],
+        "example": {"host_bind": "0.0.0.0", "port_bind": 8080, "encrypt_key": "00112233445566778899aabbccddeeff"},
+    },
 }
 
 AGENT_SCHEMAS = {
@@ -769,6 +798,31 @@ AGENT_SCHEMAS = {
         },
         "example": {"os": "linux", "arch": "amd64", "format": "Exe",
                     "reconn_timeout": "30s", "reconn_count": 5},
+    },
+    "kharon": {
+        "fields": {
+            "format": {"type": "str", "desc": "payload format", "example": "Exe"},
+            "debug_mode": {"type": "bool", "desc": "beacon debug console", "example": False},
+            "sleep": {"type": "int", "desc": "sleep time seconds", "example": 60},
+            "jitter": {"type": "int", "desc": "jitter percent", "example": 10},
+            "killdate_check": {"type": "bool", "desc": "enable kill date", "example": False},
+            "killdate_date": {"type": "str", "desc": "kill date (YYYY-MM-DD)", "example": "2027-01-01"},
+            "fork_pipename": {"type": "str", "desc": "fork pipe name", "example": ""},
+            "spawnto": {"type": "str", "desc": "spawn-to process (x64)", "example": ""},
+            "bypass": {"type": "str", "desc": "ETW/AMSI bypass", "example": ""},
+            "mask_heap": {"type": "bool", "desc": "heap masking", "example": False},
+            "mask_sleep": {"type": "bool", "desc": "sleep masking", "example": False},
+            "bof_api_proxy": {"type": "bool", "desc": "BOF API proxy", "example": False},
+            "syscall": {"type": "str", "desc": "syscall method", "example": ""},
+            "guardrails_ip": {"type": "str", "desc": "only run on this IP", "example": ""},
+            "guardrails_hostname": {"type": "str", "desc": "only run on this hostname", "example": ""},
+            "guardrails_user": {"type": "str", "desc": "only run as this user", "example": ""},
+            "guardrails_domain": {"type": "str", "desc": "only run on this domain", "example": ""},
+            "workingtime_check": {"type": "bool", "desc": "restrict to working hours", "example": False},
+            "workingtime_start": {"type": "str", "desc": "working hours start HH:MM", "example": "09:00"},
+            "workingtime_end": {"type": "str", "desc": "working hours end HH:MM", "example": "17:00"},
+        },
+        "example": {"format": "Exe", "sleep": 60, "jitter": 10},
     },
 }
 
@@ -1160,7 +1214,7 @@ def _normalize_listener_config(listener_type, config, callback_from="", merge_ba
             errors.append("ssl=true requires %s" % ", ".join(missing))
     if listener_type == "BeaconHTTP" and data.get("ssl") and not (data.get("ssl_cert") and data.get("ssl_key")):
         warnings.append("ssl=true without ssl_cert/ssl_key; the listener will use its managed certificate")
-    if listener_type == "GopherTCP" and data.get("tor_mode"):
+    if listener_type in ("GopherTCP", "KharonHTTP") and data.get("tor_mode"):
         tor_mode = str(data["tor_mode"]).strip().lower()
         if tor_mode not in ("managed", "external"):
             errors.append("tor_mode must be 'managed' or 'external'")
@@ -2749,6 +2803,38 @@ def chain_publish(contract: str, endpoints: str, chain_id: int = 11155111, key_e
         return f"Published endpoints {eps} to {contract} (chain {res['chain_id']}): tx {res['tx_hash']}"
     return ("No owner key in env %s; sign and send this from the owner wallet:\n" % key_env
             + json.dumps({"to": res["to"], "data": res["calldata"], "chain_id": res["chain_id"]}, indent=2))
+
+
+_START_TIME = time.time()
+
+
+@server.tool()
+def mcp_diagnostic() -> str:
+    """Local diagnostics for this MCP server: uptime, teamserver endpoint/session state, tool and schema inventory, chainctl availability and which env vars are set (names only, never values)."""
+    try:
+        tools = len(server._tool_manager.list_tools())
+    except Exception:
+        tools = -1
+    lines = [
+        "=== AdaptixC2 MCP diagnostics ===",
+        f"uptime_s: {int(time.time() - _START_TIME)}",
+        f"endpoint: {endpoint}",
+        f"tools: {tools}",
+        f"listener_schemas: {len(LISTENER_SCHEMAS)} ({', '.join(sorted(LISTENER_SCHEMAS))})",
+        f"agent_schemas: {len(AGENT_SCHEMAS)} ({', '.join(sorted(AGENT_SCHEMAS))})",
+        "env_set: " + (", ".join(k for k in ("ETH_RPC_URLS", "ETH_RPC_URL", "ETH_OWNER_KEY", "ADAPTIX_TOKEN_FILE") if os.environ.get(k)) or "(none)"),
+    ]
+    try:
+        _chainctl()
+        lines.append("chainctl: importable")
+    except Exception as e:
+        lines.append(f"chainctl: ERROR {e}")
+    try:
+        r = requests.get(f"https://{endpoint}/listener/list", headers=_api_headers(), verify=False, timeout=5)
+        lines.append(f"teamserver: http {r.status_code}")
+    except Exception as e:
+        lines.append(f"teamserver: unreachable ({e})")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

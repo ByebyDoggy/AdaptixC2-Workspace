@@ -21,7 +21,7 @@ FS_TOOLS = [
 EXEC_TOOLS = ["execute_powershell", "set_agent_sleep", "jobs_list", "jobs_kill"]
 REPORT_TOOLS = ["log_finding", "save_writeup", "view_session_notes"]
 
-EXPECTED_TOTAL = 87
+EXPECTED_TOTAL = 88
 
 
 def tool_names(tree):

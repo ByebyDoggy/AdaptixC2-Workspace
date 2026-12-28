@@ -66,3 +66,23 @@ def test_chain_tools_use_chainctl():
     pub = text[text.index("def chain_publish("):]
     pub = pub[: pub.index("\n\n\n")] if "\n\n\n" in pub else pub
     assert "private_key" not in pub and "key_env" in pub
+
+
+def test_kharon_listener_and_agent_schemas():
+    aliases = _dict_literal("LISTENER_TYPE_ALIASES")
+    assert _sub(aliases, "kharon").value == "KharonHTTP"
+    agent_aliases = _dict_literal("AGENT_TYPE_ALIASES")
+    assert _sub(agent_aliases, "kharon").value == "kharon"
+    compat = _dict_literal("AGENT_LISTENER_TYPES")
+    assert [e.value for e in _sub(compat, "kharon").elts] == ["KharonHTTP"]
+    kh = _sub(_dict_literal("LISTENER_SCHEMAS"), "KharonHTTP")
+    keys = _keys(_sub(kh, "fields"))
+    assert {"tor_mode", "onion_host", "uploaded_file", "encrypt_key"} <= keys, keys
+    assert _sub(kh, "callback_field") is None or getattr(_sub(kh, "callback_field"), "value", None) is None
+    agent = _sub(_sub(_dict_literal("AGENT_SCHEMAS"), "kharon"), "fields")
+    assert {"sleep", "jitter", "spawnto", "guardrails_ip"} <= _keys(agent)
+
+
+def test_mcp_diagnostic_exists():
+    names = {n.name for n in TREE.body if isinstance(n, ast.FunctionDef)}
+    assert "mcp_diagnostic" in names

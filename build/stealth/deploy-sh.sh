@@ -13,12 +13,12 @@ TOR_PROXY=${TOR_PROXY:-127.0.0.1:7899}
 mkdir -p "$ROOT/data"
 if [ ! -f "$ROOT/data/ts_password" ]; then openssl rand -hex 16 > "$ROOT/data/ts_password"; chmod 600 "$ROOT/data/ts_password"; fi
 cd "$ROOT"
-if [ -d AdaptixC2-Workspace/.git ]; then
+if [ "${SKIP_GIT:-0}" = "1" ]; then echo "skip git pull (bundle install)"; elif [ -d AdaptixC2-Workspace/.git ]; then
   cd AdaptixC2-Workspace && git fetch -q origin && git checkout -q feature/stealth-gopher-first && git reset -q --hard origin/feature/stealth-gopher-first
 else
   git clone -q -b feature/stealth-gopher-first https://github.com/ByebeDoggy/AdaptixC2-Workspace.git && cd AdaptixC2-Workspace
 fi
-git submodule sync -q AdaptixC2 && git submodule update -q --init AdaptixC2
+[ "${SKIP_GIT:-0}" = "1" ] || { git submodule sync -q AdaptixC2 && git submodule update -q --init AdaptixC2; }
 echo "workspace $(git log -1 --format=%h) / AdaptixC2 $(git -C AdaptixC2 log -1 --format=%h)"
 docker image inspect adaptix-builder:1.25.4 >/dev/null 2>&1 || docker build -q --build-arg APT_MIRROR=mirrors.tencent.com -t adaptix-builder:1.25.4 -f build/stealth/Dockerfile build/stealth
 sed -i 's/\r$//' build/stealth/run-stack.sh

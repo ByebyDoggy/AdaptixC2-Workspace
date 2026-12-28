@@ -94,7 +94,7 @@ ensure_gopher() {
 
 start_gopher() {
   # HTTPS_PROXY lets the gopher's registry (RPC) calls leave the host; the SOCKS5 dial is raw TCP.
-  (cd "$D/gopher" && HTTP_PROXY="http://$TOR_PROXY" HTTPS_PROXY="http://$TOR_PROXY" NO_PROXY="127.0.0.1,localhost" nohup ./agent.bin >> "$D/gopher/gopher.log" 2>&1 &)
+  (cd "$D/gopher" && HTTP_PROXY="http://$TOR_PROXY" HTTPS_PROXY="http://$TOR_PROXY" NO_PROXY="127.0.0.1,localhost" nohup "$D/gopher/agent.bin" >> "$D/gopher/gopher.log" 2>&1 &)
   log "gopher started pid $(pgrep -f "$D/gopher/agent.bin" | head -1)"
 }
 

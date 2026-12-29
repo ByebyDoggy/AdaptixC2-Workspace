@@ -2843,7 +2843,7 @@ def mcp_diagnostic() -> str:
 
 
 GLOBAL_CONFIG_FIELDS = ("enabled", "domain", "rpc", "chain_id", "contract", "poll_seconds",
-                        "tor_socks_host", "tor_socks_port", "tor_proxy")
+                        "tor_socks_host", "tor_socks_port", "tor_proxy", "tor_relay", "tor_relay_pin")
 
 
 @server.tool()

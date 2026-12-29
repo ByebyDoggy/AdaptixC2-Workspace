@@ -98,4 +98,4 @@ def test_global_config_tools():
     for node in TREE.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "GLOBAL_CONFIG_FIELDS" for t in node.targets):
             fields = ast.literal_eval(node.value)
-    assert fields and {"chain_rpc" not in fields} and {"rpc", "chain_id", "contract", "tor_socks_host", "tor_socks_port", "tor_proxy"} <= set(fields)
+    assert fields and {"chain_rpc" not in fields} and {"rpc", "chain_id", "contract", "tor_socks_host", "tor_socks_port", "tor_proxy", "tor_relay", "tor_relay_pin"} <= set(fields)

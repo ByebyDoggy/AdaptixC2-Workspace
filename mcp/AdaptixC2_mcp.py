@@ -795,6 +795,7 @@ AGENT_SCHEMAS = {
             "chain_contract": {"type": "str", "desc": "chain contract address", "example": ""},
             "chain_poll_sec": {"type": "int", "desc": "chain poll interval seconds", "example": 60},
             "tor_enabled": {"type": "bool", "desc": "dial every callback through the SOCKS5 proxy (tor_socks_host:tor_socks_port) instead of connecting directly; implied when the listener uses tor_mode", "example": False},
+            "tor_embedded": {"type": "bool", "desc": "build the payload with the in-process Tor client (tor-go): .onion callbacks need no tor service or SOCKS proxy on the target; +1.2 MB", "example": False},
             "tor_socks_host": {"type": "str", "desc": "SOCKS5 proxy host on the target (default 127.0.0.1)", "example": "127.0.0.1"},
             "tor_socks_port": {"type": "int", "min": 1, "max": 65535, "desc": "SOCKS5 proxy port on the target (9050 = tor service, 9150 = Tor Browser)", "example": 9050},
         },
@@ -2837,6 +2838,49 @@ def mcp_diagnostic() -> str:
     except Exception as e:
         lines.append(f"teamserver: unreachable ({e})")
     return "\n".join(lines)
+
+
+GLOBAL_CONFIG_FIELDS = ("enabled", "domain", "rpc", "chain_id", "contract", "poll_seconds",
+                        "tor_socks_host", "tor_socks_port", "tor_proxy")
+
+
+@server.tool()
+def global_config_get() -> str:
+    """Read the teamserver's global configuration: the on-chain callback resolver defaults (enabled, domain, rpc, chain_id, contract, poll_seconds) and the reusable Tor defaults (tor_socks_host, tor_socks_port for generated gophers; tor_proxy for managed hidden services on this server). Forms and builds use these values unless overridden per listener or payload."""
+    r = requests.post(f"https://{endpoint}/chain/config/get", headers=_api_headers(), json={}, verify=False)
+    try:
+        return json.dumps(r.json(), indent=2)
+    except Exception as e:
+        return f"Error: {e}"
+
+
+@server.tool()
+def global_config_set(values: Union[str, Dict[str, Any]]) -> str:
+    """Update the global configuration. values is a JSON object (or JSON string) with any of: enabled (bool), domain (host only), rpc (http(s) url), chain_id (int), contract (0x address), poll_seconds (15-86400), tor_socks_host, tor_socks_port (1-65535, 0=default), tor_proxy (host:port). Omitted keys keep their current value. Returns the stored configuration."""
+    if isinstance(values, str):
+        try:
+            values = json.loads(values)
+        except Exception as e:
+            return f"Error: values is not valid JSON: {e}"
+    if not isinstance(values, dict):
+        return "Error: values must be a JSON object"
+    try:
+        cur = requests.post(f"https://{endpoint}/chain/config/get", headers=_api_headers(), json={}, verify=False).json()
+    except Exception as e:
+        return f"Error: cannot read current config: {e}"
+    merged = dict(cur.get("config") or {})
+    unknown = [k for k in values if k not in GLOBAL_CONFIG_FIELDS]
+    if unknown:
+        return f"Error: unknown keys {unknown}; allowed: {list(GLOBAL_CONFIG_FIELDS)}"
+    merged.update(values)
+    r = requests.post(f"https://{endpoint}/chain/config/set", headers=_api_headers(), json=merged, verify=False)
+    try:
+        res = r.json()
+    except Exception as e:
+        return f"Error: {e}"
+    if not res.get("ok", False):
+        return f"Error: {res.get('message', res)}"
+    return "Global configuration saved:\n" + json.dumps(res.get("config", merged), indent=2)
 
 
 if __name__ == "__main__":

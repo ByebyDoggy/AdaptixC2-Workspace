@@ -797,6 +797,7 @@ AGENT_SCHEMAS = {
             "tor_enabled": {"type": "bool", "desc": "dial every callback through the SOCKS5 proxy (tor_socks_host:tor_socks_port) instead of connecting directly; implied when the listener uses tor_mode", "example": False},
             "tor_embedded": {"type": "bool", "desc": "build the payload with the in-process Tor client (tor-go): .onion callbacks need no tor service or SOCKS proxy on the target; +1.2 MB", "example": False},
             "tor_dial_proxy": {"type": "str", "desc": "upstream proxy used for every connection of the embedded Tor client: socks5://[user:pass@]host:port or http://host:port (e.g. a relay node abroad when the target cannot reach Tor directly)", "example": "socks5://u:p@203.0.113.10:1080"},
+            "tor_dial_pin": {"type": "str", "desc": "sha256 (hex) of the TLS relay certificate; required when tor_dial_proxy uses socks5+tls:// or http+tls://", "example": "a770719b268fe851e9e82cc65f2265d35d6e1d6a6475194f19c38d754b0f0e3e"},
             "tor_socks_host": {"type": "str", "desc": "SOCKS5 proxy host on the target (default 127.0.0.1)", "example": "127.0.0.1"},
             "tor_socks_port": {"type": "int", "min": 1, "max": 65535, "desc": "SOCKS5 proxy port on the target (9050 = tor service, 9150 = Tor Browser)", "example": 9050},
         },

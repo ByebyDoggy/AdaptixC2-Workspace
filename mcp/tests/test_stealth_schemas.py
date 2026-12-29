@@ -89,3 +89,13 @@ def test_kharon_listener_and_agent_schemas():
 def test_mcp_diagnostic_exists():
     names = {n.name for n in TREE.body if isinstance(n, ast.FunctionDef)}
     assert "mcp_diagnostic" in names
+
+
+def test_global_config_tools():
+    names = {n.name for n in TREE.body if isinstance(n, ast.FunctionDef)}
+    assert {"global_config_get", "global_config_set"} <= names
+    fields = None
+    for node in TREE.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "GLOBAL_CONFIG_FIELDS" for t in node.targets):
+            fields = ast.literal_eval(node.value)
+    assert fields and {"chain_rpc" not in fields} and {"rpc", "chain_id", "contract", "tor_socks_host", "tor_socks_port", "tor_proxy"} <= set(fields)

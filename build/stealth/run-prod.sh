@@ -37,11 +37,18 @@ s = s.replace('  extenders:\n', '  extenders:\n' + ext)
 s = re.sub(r'  interface: "[^"]*"', '  interface: "0.0.0.0"', s)
 s = re.sub(r'  port: \d+', '  port: %s' % os.environ.get('API_PORT', '4321'), s, count=1)
 s = re.sub(r'  password: "[^"]*"', '  password: "%s"' % os.environ['TS_PASSWORD'], s)
-s = re.sub(r'(  operators:
-(?:    \w+: "[^"]*"
-?)+)', '  operators:
-    operator1: "%s"
-' % os.environ['TS_PASSWORD'], s)
+lines = s.splitlines(True)
+out, i = [], 0
+while i < len(lines):
+    if lines[i].strip() == 'operators:':
+        out += [lines[i], '    operator1: "%s"' % os.environ['TS_PASSWORD'] + chr(10)]
+        i += 1
+        while i < len(lines) and lines[i].startswith('    '):
+            i += 1
+        continue
+    out.append(lines[i]); i += 1
+s = ''.join(out)
+lines = s.splitlines(True)
 open('/data/ts/profile.yaml', 'w').write(s)
 PY
   cp "$S/404page.html" "$TS/" 2>/dev/null || true
